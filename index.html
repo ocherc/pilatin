@@ -183,7 +183,7 @@ tr:hover td{background:#fafafa}
     <div class="form-title">Bienvenid@</div>
     <div class="form-sub">Ingresá con tu cuenta para continuar.</div>
     <div class="alert alert-e" id="login-err"></div>
-    <div class="fg"><label>E-mail</label><input type="email" id="login-email" placeholder="tu@email.com" onkeydown="if(event.key==='Enter')doLogin()"></div>
+    <div class="fg"><label>Usuario</label><input type="text" id="login-email" placeholder="tu@email.com o tu teléfono" onkeydown="if(event.key==='Enter')doLogin()"></div>
     <div class="fg"><label>Contraseña</label><input type="password" id="login-pass" placeholder="Tu contraseña" onkeydown="if(event.key==='Enter')doLogin()"></div>
     <button class="btn btn-primary btn-w" onclick="doLogin()">Iniciar sesión</button>
     <div class="alert alert-s" id="login-ok"></div>
@@ -260,6 +260,33 @@ tr:hover td{background:#fafafa}
       <div style="font-size:11px;color:var(--muted);margin-top:4px">Sin el 0 ni el 15. Ej: si es <strong>0341 15-643-8271</strong> escribí <strong>3416438271</strong></div>
     </div>
     <button class="btn btn-primary btn-w" onclick="doCompleteProfile()">Listo, quiero reservar →</button>
+  </div>
+</div>
+
+<!-- ══ FORZAR CAMBIO DE CLAVE (cuentas precreadas desde Sheets) ══ -->
+<div id="page-forzar-clave" class="auth-wrap hidden">
+  <div class="auth-left">
+    <div class="brand">Pilatin</div>
+    <h1>¡Bienvenid@!</h1>
+    <p>Por tu seguridad, elegí una contraseña nueva antes de seguir.</p>
+    <div class="auth-ig-cta">
+      <a href="https://www.instagram.com/belen.fullbody/" target="_blank" rel="noopener">
+        <span class="ig-label"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="2" width="20" height="20" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1.5" fill="currentColor" stroke="none"/></svg> Seguinos en Instagram</span>
+        <span class="ig-handle">@belen.fullbody</span>
+      </a>
+    </div>
+    <div class="auth-footer">
+      <span class="auth-footer-row"><a class="auth-footer-sg" href="https://sgagents.vercel.app/" target="_blank" rel="noopener">SG Agents · Creando Futuro</a><a class="auth-footer-sg" href="https://www.instagram.com/sgagents.ok/" target="_blank" rel="noopener" aria-label="Instagram de SG Agents"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="2" width="20" height="20" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1.5" fill="currentColor" stroke="none"/></svg></a></span>
+      <a class="auth-footer-sg" href="/privacy.html" target="_blank" rel="noopener" style="margin-top:4px">Política de privacidad</a>
+    </div>
+  </div>
+  <div class="auth-right">
+    <div class="form-title">Cambiá tu contraseña</div>
+    <div class="form-sub">Entraste con la contraseña inicial. Elegí una nueva para vos sola.</div>
+    <div class="alert alert-e" id="fc-err"></div>
+    <div class="fg"><label>Contraseña nueva</label><input type="password" id="fc-pass" placeholder="Mínimo 8 caracteres"></div>
+    <div class="fg"><label>Repetí la contraseña</label><input type="password" id="fc-pass2" placeholder="Repetí la contraseña"></div>
+    <button class="btn btn-primary btn-w" onclick="confirmarNuevaClave()">Guardar y continuar →</button>
   </div>
 </div>
 
@@ -774,19 +801,23 @@ async function fetchProfile(uid) {
 // AUTH
 // ════════════════════════════════════════════════
 function showPage(id) {
-  ['page-login','page-register','page-onboarding','page-app'].forEach(p =>
+  ['page-login','page-register','page-onboarding','page-forzar-clave','page-app'].forEach(p =>
     document.getElementById(p).classList.toggle('hidden', p !== id)
   );
 }
 
 async function doLogin() {
   hideAlert('login-err'); hideAlert('login-ok');
-  const email = (document.getElementById('login-email').value||'').trim().toLowerCase();
+  const usuario = (document.getElementById('login-email').value||'').trim();
   const pass  = document.getElementById('login-pass').value||'';
-  if(!email||!pass) { showAlert('login-err','Completá email y contraseña.'); return; }
+  if(!usuario||!pass) { showAlert('login-err','Completá usuario y contraseña.'); return; }
   loading(true);
-  const { data, error } = await sb.auth.signInWithPassword({ email, password: pass });
-  if(error) { loading(false); showAlert('login-err', 'Email o contraseña incorrectos.'); return; }
+  // Las alumnas de Sheets (sin mail real) entran con su teléfono en vez de email.
+  const credencial = usuario.includes('@')
+    ? { email: usuario.toLowerCase() }
+    : { phone: '+549'+usuario.replace(/\D/g,'').slice(-10) };
+  const { data, error } = await sb.auth.signInWithPassword({ ...credencial, password: pass });
+  if(error) { loading(false); showAlert('login-err', 'Usuario o contraseña incorrectos.'); return; }
   curUser = data.user;
   await onLogin();
 }
@@ -855,6 +886,11 @@ async function onLogin() {
     await sb.from('profiles').update({ email: curUser.email }).eq('id', curUser.id);
     curProfile.email = curUser.email;
   }
+  if(curProfile?.debe_cambiar_clave) {
+    loading(false);
+    showPage('page-forzar-clave');
+    return;
+  }
   if(!curProfile || !curProfile.phone) {
     loading(false);
     showPage('page-onboarding');
@@ -865,6 +901,23 @@ async function onLogin() {
     if(family) document.getElementById('onb-apellido').value = family;
     return;
   }
+  await fetchAll();
+  loading(false);
+  showPage('page-app');
+  initApp();
+}
+
+async function confirmarNuevaClave() {
+  hideAlert('fc-err');
+  const p1 = document.getElementById('fc-pass').value||'';
+  const p2 = document.getElementById('fc-pass2').value||'';
+  if(p1.length<8) { showAlert('fc-err','La contraseña necesita al menos 8 caracteres.'); return; }
+  if(p1!==p2) { showAlert('fc-err','Las contraseñas no coinciden.'); return; }
+  loading(true);
+  const { error } = await sb.auth.updateUser({ password: p1 });
+  if(error) { loading(false); showAlert('fc-err', error.message); return; }
+  await sb.from('profiles').update({ debe_cambiar_clave:false }).eq('id', curUser.id);
+  curProfile.debe_cambiar_clave = false;
   await fetchAll();
   loading(false);
   showPage('page-app');
@@ -1576,6 +1629,12 @@ function renderAdminAlumnos() {
   sb.from('profiles').select('*').then(({data})=>{
     const users=(data||[]).filter(u=>u.role!=='admin');
     document.getElementById('admin-alumnos').innerHTML=`
+      <div class="card" style="margin-bottom:16px">
+        <div class="card-title">Crear cuentas para alumnas de Sheets</div>
+        <p style="font-size:13px;color:var(--muted);margin-bottom:10px">Uso único: crea una cuenta (usuario = teléfono, clave inicial <strong>1234</strong>, te obliga a cambiarla) para cada alumna que todavía no tiene cuenta web, y le vincula sus clases existentes.</p>
+        <button class="btn btn-accent" onclick="provisionarCuentasLegacy()">Crear cuentas faltantes</button>
+        <div id="provisionar-resultado" style="margin-top:12px;font-size:13px"></div>
+      </div>
       <div class="card">
         <div class="card-title">Usuarios registrados (${users.length})</div>
         <div class="tw"><table>
@@ -1585,6 +1644,24 @@ function renderAdminAlumnos() {
         </table></div>
       </div>`;
   });
+}
+
+async function provisionarCuentasLegacy() {
+  if(!confirm('¿Crear cuentas para todas las alumnas sin cuenta web todavía? Esto puede tardar un rato si son muchas.')) return;
+  loading(true);
+  const { data, error } = await sb.functions.invoke('provisionar-cuentas-legacy', { body:{} });
+  loading(false);
+  const el = document.getElementById('provisionar-resultado');
+  if(error || !data?.ok) {
+    const motivo = await motivoDeErrorFuncion(data, error);
+    el.innerHTML = '<span style="color:var(--danger)">Error: '+(motivo||'no se pudo completar')+'</span>';
+    return;
+  }
+  const r = data.resumen;
+  el.innerHTML = `✅ Creadas: <strong>${r.creadas}</strong> · Ya tenían cuenta: ${r.ya_tenian_cuenta} · Errores: ${r.errores.length}`
+    + (r.errores.length ? '<pre style="white-space:pre-wrap;font-size:11px;margin-top:8px">'+escHtml(JSON.stringify(r.errores,null,2))+'</pre>' : '');
+  await fetchAll();
+  renderAdminAlumnos();
 }
 
 function renderAdminFijos() {
