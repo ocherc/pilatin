@@ -269,6 +269,7 @@ tr:hover td{background:#fafafa}
     <div class="logo">Pilatin</div>
     <div class="hdr-r">
       <span class="uname" id="header-name"></span>
+      <button class="btn btn-ghost" id="btn-contactar-belu" onclick="contactarBelu()">💬 Contactar a Belu</button>
       <button class="btn btn-ghost" onclick="doLogout()">Salir →</button>
     </div>
   </header>
@@ -565,6 +566,7 @@ const DIAS_SEMANA = ['Lunes','Martes','Miércoles','Jueves','Viernes'];
 const DIA_JS = { 'Lunes':1,'Martes':2,'Miércoles':3,'Jueves':4,'Viernes':5 };
 const MAX_CUPOS = 6;
 const ADMIN_EMAIL = 'belu@pilatin.com';
+const BELU_PHONE = '5491166420683';
 // ⚠️ Completar con la Public Key de Mercado Pago de Pilatin (panel de MP → Tus integraciones → Credenciales)
 const MP_PUBLIC_KEY = '';
 // ⚠️ Completar con el CBU/alias real de Belu para cobrar cuotas por transferencia
@@ -677,6 +679,11 @@ function loading(show) {
   document.getElementById('loading').style.display = show ? 'flex' : 'none';
 }
 function closeModal(id) { document.getElementById(id).classList.remove('show'); }
+function contactarBelu() {
+  const nombre = ((curProfile?.nombre||'')+' '+(curProfile?.apellido||'')).trim();
+  const msg = 'Hola Belu!'+(nombre?(' Soy '+nombre+',') :'')+' te escribo desde la app de Pilatin.';
+  window.open('https://wa.me/'+BELU_PHONE+'?text='+encodeURIComponent(msg), '_blank');
+}
 
 // ════════════════════════════════════════════════
 // AVAILABILITY (sobre datos en memoria)
@@ -896,6 +903,8 @@ function initApp() {
     (curProfile?.nombre||'') + (curProfile?.apellido ? ' '+curProfile.apellido : '');
   const nav = document.getElementById('app-nav');
   const isAdmin = curProfile?.role === 'admin' || curUser?.email === ADMIN_EMAIL;
+  const btnContactar = document.getElementById('btn-contactar-belu');
+  if(btnContactar) btnContactar.style.display = isAdmin ? 'none' : '';
   if(isAdmin && !document.getElementById('nav-admin')) {
     const t = document.createElement('div');
     t.className='nav-tab'; t.id='nav-admin';
