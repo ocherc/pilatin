@@ -1531,26 +1531,54 @@ function calcularCuotasDelPeriodo(periodo) {
   });
 }
 
+let cuotasFilasActuales = [];
 function renderAdminCuotas() {
   const { periodo, etiqueta } = periodoActualCliente();
-  const filas = calcularCuotasDelPeriodo(periodo)
+  cuotasFilasActuales = calcularCuotasDelPeriodo(periodo)
     .sort((a,b)=> (a.pagado===b.pagado?0:a.pagado?1:-1) || a.nombre.localeCompare(b.nombre));
+  const filas = cuotasFilasActuales;
   document.getElementById('admin-cuotas').innerHTML=`
     <div class="card">
       <div class="card-title">Cuotas · ${etiqueta} (${filas.length})</div>
       <div class="tw"><table>
-        <tr><th>Alumna</th><th>Fijos</th><th>Monto</th><th>Estado</th></tr>
-        ${filas.length?filas.map(f=>`
+        <tr><th>Alumna</th><th>Fijos</th><th>Monto</th><th>Estado</th><th></th></tr>
+        ${filas.length?filas.map((f,i)=>`
           <tr>
             <td><strong>${escHtml(f.nombre)} ${escHtml(f.apellido)}</strong></td>
             <td>${f.cantidad}</td>
             <td>${f.excede?'<span style="color:var(--muted);font-size:12px">Coordinar con Belu</span>':'$'+f.monto.toLocaleString('es-AR')}</td>
             <td>${f.excede?'—':(f.pagado?'<span class="badge b-green">Pagado</span>':'<span class="badge b-orange">Pendiente</span>')}</td>
+            <td>${(!f.excede&&!f.pagado&&f.phone)?`<button class="btn btn-outline btn-sm" onclick="generarLinkCuota(${i})">📲 Enviar link</button>`:''}</td>
           </tr>`).join('')
-        :'<tr><td colspan="4" style="color:var(--muted);text-align:center;padding:28px">Sin alumnas fijas todavía.</td></tr>'}
+        :'<tr><td colspan="5" style="color:var(--muted);text-align:center;padding:28px">Sin alumnas fijas todavía.</td></tr>'}
       </table></div>
       <p style="font-size:12px;color:var(--muted);margin-top:10px">Más de 3 fijos no se cobra acá: se coordina directo con la alumna.</p>
     </div>`;
+}
+
+// Belu genera el link de pago de una alumna (tenga o no cuenta web) y lo manda por WhatsApp.
+async function generarLinkCuota(i) {
+  const f = cuotasFilasActuales[i];
+  if(!f) return;
+  loading(true);
+  const { data, error } = await sb.functions.invoke('crear-preferencia-cuota', {
+    body: { admin_target: { user_id: f.user_id||null, phone: f.phone, nombre: f.nombre, apellido: f.apellido } }
+  });
+  loading(false);
+  if(data?.ya_pagado) { alert('Esta alumna ya figura como pagada este mes.'); await fetchAll(); renderAdminCuotas(); return; }
+  if(error || !data?.init_point) {
+    const motivo = data?.error;
+    const msg = motivo==='pasarela_sin_configurar' ? 'El pago online todavía no está habilitado (falta configurar Mercado Pago).'
+      : motivo==='derivar_a_belu' ? 'Esta alumna tiene más de 3 fijos, coordinalo directo con ella.'
+      : motivo==='sin_fijos' ? 'No tiene turnos fijos activos.'
+      : motivo==='no_autorizado' ? 'No tenés permiso para generar este link.'
+      : 'No se pudo generar el link. Probá de nuevo.';
+    alert(msg);
+    return;
+  }
+  const mensaje = `Hola ${f.nombre}! Te paso el link para pagar tu cuota de Pilates de este mes ($${data.monto.toLocaleString('es-AR')}):\n${data.init_point}`;
+  const telWa = (f.phone||'').replace(/\D/g,'');
+  window.open('https://wa.me/'+telWa+'?text='+encodeURIComponent(mensaje), '_blank');
 }
 
 // ── ADMIN: turnos libres ──
