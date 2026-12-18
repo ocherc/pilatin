@@ -1368,14 +1368,14 @@ function renderAdmin() {
   const hoyT=allTurnos.filter(t=>t.fecha===hoy).length;
   const hoyF=allFijos.filter(f=>f.dia===diahoy).length;
   const periodoHoy = periodoActualCliente().periodo;
-  const cuotasMes = allCuotas.filter(c=>c.periodo===periodoHoy);
+  const cuotasMes = calcularCuotasDelPeriodo(periodoHoy).filter(f=>!f.excede);
   document.getElementById('admin-stats').innerHTML=[
     {n:hoyT+hoyF, l:'Alumnos hoy'},
     {n:allFijos.length, l:'Turnos fijos'},
     {n:allTurnos.length, l:'Turnos puntuales'},
     {n:allCancels.filter(c=>c.multa).length, l:'Multas registradas'},
     {n:allCancels.length, l:'Cancelaciones'},
-    {n:cuotasMes.filter(c=>c.estado==='pagado').length+'/'+cuotasMes.length, l:'Cuotas pagadas (mes)'},
+    {n:cuotasMes.filter(c=>c.pagado).length+'/'+cuotasMes.length, l:'Cuotas pagadas (mes)'},
   ].map(s=>`<div class="stat-card"><div class="num">${s.n}</div><div class="label">${s.l}</div></div>`).join('');
   showAdminSec('agenda');
 }
@@ -1514,24 +1514,42 @@ function renderAdminCancelaciones() {
     </div>`;
 }
 
+// Agrupa los fijos por alumna (por user_id si tiene cuenta web, por teléfono si es de Sheets)
+// y cruza contra `cuotas` del período: así la tabla muestra a TODAS las que deberían pagar,
+// no solo a quien ya abrió la pestaña de pago (que es lo único que crea una fila en `cuotas`).
+function calcularCuotasDelPeriodo(periodo) {
+  const grupos = new Map();
+  allFijos.forEach(f => {
+    const key = f.user_id ? ('u:'+f.user_id) : ('p:'+f.phone);
+    if(!grupos.has(key)) grupos.set(key, { nombre:f.nombre, apellido:f.apellido, phone:f.phone, user_id:f.user_id, cantidad:0 });
+    grupos.get(key).cantidad++;
+  });
+  return [...grupos.values()].map(g => {
+    const cuota = allCuotas.find(c => c.periodo===periodo && (g.user_id ? c.user_id===g.user_id : phoneMatch(c.phone, g.phone)));
+    const excede = g.cantidad > 3;
+    return { ...g, monto: excede ? null : TARIFAS_CUOTA[g.cantidad], excede, pagado: cuota?.estado==='pagado' };
+  });
+}
+
 function renderAdminCuotas() {
-  const sorted=[...allCuotas].sort((a,b)=> b.periodo.localeCompare(a.periodo) || a.nombre.localeCompare(b.nombre));
+  const { periodo, etiqueta } = periodoActualCliente();
+  const filas = calcularCuotasDelPeriodo(periodo)
+    .sort((a,b)=> (a.pagado===b.pagado?0:a.pagado?1:-1) || a.nombre.localeCompare(b.nombre));
   document.getElementById('admin-cuotas').innerHTML=`
     <div class="card">
-      <div class="card-title">Cuotas mensuales (${sorted.length})</div>
+      <div class="card-title">Cuotas · ${etiqueta} (${filas.length})</div>
       <div class="tw"><table>
-        <tr><th>Alumna</th><th>Período</th><th>Fijos</th><th>Monto</th><th>Estado</th></tr>
-        ${sorted.length?sorted.map(c=>`
+        <tr><th>Alumna</th><th>Fijos</th><th>Monto</th><th>Estado</th></tr>
+        ${filas.length?filas.map(f=>`
           <tr>
-            <td><strong>${escHtml(c.nombre)} ${escHtml(c.apellido)}</strong></td>
-            <td>${escHtml(c.periodo)}</td>
-            <td>${c.cantidad_fijos}</td>
-            <td>$${Number(c.monto).toLocaleString('es-AR')}</td>
-            <td>${c.estado==='pagado'?'<span class="badge b-green">Pagado</span>':'<span class="badge b-orange">Pendiente</span>'}</td>
+            <td><strong>${escHtml(f.nombre)} ${escHtml(f.apellido)}</strong></td>
+            <td>${f.cantidad}</td>
+            <td>${f.excede?'<span style="color:var(--muted);font-size:12px">Coordinar con Belu</span>':'$'+f.monto.toLocaleString('es-AR')}</td>
+            <td>${f.excede?'—':(f.pagado?'<span class="badge b-green">Pagado</span>':'<span class="badge b-orange">Pendiente</span>')}</td>
           </tr>`).join('')
-        :'<tr><td colspan="5" style="color:var(--muted);text-align:center;padding:28px">Sin cuotas registradas todavía.</td></tr>'}
+        :'<tr><td colspan="4" style="color:var(--muted);text-align:center;padding:28px">Sin alumnas fijas todavía.</td></tr>'}
       </table></div>
-      <p style="font-size:12px;color:var(--muted);margin-top:10px">Solo aparecen acá las alumnas con 1 a 3 turnos fijos que ya intentaron pagar. Más de 3 fijos se coordina directo con la alumna.</p>
+      <p style="font-size:12px;color:var(--muted);margin-top:10px">Más de 3 fijos no se cobra acá: se coordina directo con la alumna.</p>
     </div>`;
 }
 
