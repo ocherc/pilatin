@@ -1295,6 +1295,15 @@ function renderMiCuota() {
   `;
 }
 
+// sb.functions.invoke() deja `data` en null cuando la función responde con un status != 2xx
+// (lo manda en error.context, que es el Response crudo) — hay que leerlo de ahí para poder
+// distinguir "pasarela sin configurar" de "más de 3 fijos" de un error genérico.
+async function motivoDeErrorFuncion(data, error) {
+  if(data?.error) return data.error;
+  if(error?.context?.json) { try { return (await error.context.json())?.error; } catch(e) {} }
+  return null;
+}
+
 async function iniciarPagoCuota() {
   hideAlert('cuota-err');
   const btn = document.getElementById('btn-pagar-cuota');
@@ -1304,7 +1313,7 @@ async function iniciarPagoCuota() {
   loading(false);
   if(data?.ya_pagado) { renderMiCuota(); return; }
   if(error || !data?.preference_id) {
-    const motivo = data?.error;
+    const motivo = await motivoDeErrorFuncion(data, error);
     const msg = motivo==='pasarela_sin_configurar' ? 'El pago online todavía no está habilitado. Escribile a Belu.'
       : motivo==='derivar_a_belu' ? 'Coordiná el pago directo con Belu.'
       : motivo==='sin_fijos' ? 'No tenés turnos fijos activos.'
@@ -1567,7 +1576,7 @@ async function generarLinkCuota(i) {
   loading(false);
   if(data?.ya_pagado) { alert('Esta alumna ya figura como pagada este mes.'); await fetchAll(); renderAdminCuotas(); return; }
   if(error || !data?.init_point) {
-    const motivo = data?.error;
+    const motivo = await motivoDeErrorFuncion(data, error);
     const msg = motivo==='pasarela_sin_configurar' ? 'El pago online todavía no está habilitado (falta configurar Mercado Pago).'
       : motivo==='derivar_a_belu' ? 'Esta alumna tiene más de 3 fijos, coordinalo directo con ella.'
       : motivo==='sin_fijos' ? 'No tiene turnos fijos activos.'
