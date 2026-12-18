@@ -550,12 +550,15 @@ const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 // ════════════════════════════════════════════════
 // CONFIG NEGOCIO
 // ════════════════════════════════════════════════
+// Superset de horas posibles por día (incluye 10:00 y 15:00 de LMV a la vez): de ahí se
+// filtra según fecha/categoría con horasSueltoDia()/horasFijoDia() más abajo. Así un reporte
+// (agenda) nunca pierde de vista a alguien ya anotado, sea cual sea el horario.
 const HORARIOS_DEFAULT = {
-  'Lunes':     ['7:00','8:00','9:00','16:00','17:00','18:00'],
-  'Martes':    ['8:00','9:00','16:00','17:00','18:00','19:00'],
-  'Miércoles': ['7:00','8:00','9:00','16:00','17:00','18:00'],
-  'Jueves':    ['8:00','9:00','16:00','17:00','18:00','19:00'],
-  'Viernes':   ['7:00','8:00','9:00','16:00','17:00','18:00'],
+  'Lunes':     ['7:00','8:00','9:00','10:00','15:00','16:00','17:00','18:00','19:00'],
+  'Martes':    ['8:00','9:00','10:00','16:00','17:00','18:00','19:00'],
+  'Miércoles': ['7:00','8:00','9:00','10:00','15:00','16:00','17:00','18:00','19:00'],
+  'Jueves':    ['8:00','9:00','10:00','16:00','17:00','18:00','19:00'],
+  'Viernes':   ['7:00','8:00','9:00','10:00','15:00','16:00','17:00','18:00','19:00'],
 };
 let HORARIOS = {};
 const DIAS_SEMANA = ['Lunes','Martes','Miércoles','Jueves','Viernes'];
@@ -648,6 +651,17 @@ function getNextOccurrences(dia, count=5) {
   }
   return result;
 }
+// Próximas fechas REALES de un día (saltea feriados y días cerrados) — para decidir si la
+// primera clase de un fijo nuevo cae en una fecha ya completa por puntuales sueltos.
+function proximasFechasDeDia(dia, cant) {
+  const res=[], today=new Date();
+  for(let i=0;i<=30 && res.length<cant;i++){
+    const d=new Date(today); d.setDate(today.getDate()+i);
+    if(getNombreDia(d)!==dia || esCerrado(d)) continue;
+    res.push(formatDate(d));
+  }
+  return res;
+}
 function showAlert(id, msg) {
   const el=document.getElementById(id);
   if(!el) return;
@@ -684,6 +698,34 @@ function hayMulta(fecha, hora) {
   const diff=(t-new Date())/60000;
   return diff < 180 && diff > -30;
 }
+
+// ── Reglas de horario por fecha (mismo criterio que el nodo Decisor del bot) ──
+const DIAS_LMV = ['Lunes','Miércoles','Viernes'];
+const INICIO_10AM_LMV = new Date(2027,0,1);
+// 24 y 31/12 se trabaja solo a la mañana. Solo afecta turnos SUELTOS nuevos (consulta/reserva/
+// reprogramar) - los fijos existentes de esas tardes los maneja Belu aparte, no se tocan acá.
+const HORARIOS_ESPECIALES = { '24-12-2026':['8:00','9:00','10:00'], '31-12-2026':['8:00','9:00','10:00'] };
+
+// Turnos SUELTOS: el 10am LMV recién existe para fechas >= 01-01-2027 y el 15h LMV deja de
+// ofrecerse desde esa misma fecha; antes es al revés (hay 15h, no hay 10am todavía).
+function horasSueltoDia(dia, fechaISO, fechaObj) {
+  let base = (HORARIOS[dia]||[]).slice();
+  if(DIAS_LMV.includes(dia)) {
+    base = fechaObj.getTime() >= INICIO_10AM_LMV.getTime()
+      ? base.filter(h=>h!=='15:00')
+      : base.filter(h=>h!=='10:00');
+  }
+  const esp = HORARIOS_ESPECIALES[fechaISO];
+  return esp ? base.filter(h=>esp.includes(h)) : base;
+}
+// Alta de FIJO: el 10am LMV ya se puede registrar desde HOY (la clase en sí arranca en enero)
+// y el 15h LMV ya no se ofrece para fijos nuevos, sin esperar a enero. No se filtra por fecha.
+function horasFijoDia(dia) {
+  let base = (HORARIOS[dia]||[]).slice();
+  if(DIAS_LMV.includes(dia)) base = base.filter(h=>h!=='15:00');
+  return base;
+}
+function esHora10LMVNueva(dia, hora) { return DIAS_LMV.includes(dia) && hora==='10:00'; }
 
 // ════════════════════════════════════════════════
 // SUPABASE DATA LAYER
@@ -894,7 +936,7 @@ function renderDayPicker() {
   const p=document.getElementById('day-picker'); p.innerHTML='';
   const days=getNext30Days().filter(d=>{
     const fecha=formatDate(d), dia=getNombreDia(d);
-    return (HORARIOS[dia]||[]).some(h=>cuposLibres(fecha,h)>0);
+    return horasSueltoDia(dia,fecha,d).some(h=>cuposLibres(fecha,h)>0);
   });
   if(!days.length){ p.innerHTML='<p style="color:var(--muted);font-size:.9rem">No hay turnos disponibles en los próximos días.</p>'; return; }
   days.forEach((d,i)=>{
@@ -911,7 +953,7 @@ function renderSlots() {
   document.getElementById('btn-ok-puntual').style.display='none';
   const g=document.getElementById('slots-grid'); g.innerHTML='';
   const fecha=formatDate(selDate);
-  (HORARIOS[getNombreDia(selDate)]||[]).forEach(hora=>{
+  horasSueltoDia(getNombreDia(selDate),fecha,selDate).forEach(hora=>{
     const lib=cuposLibres(fecha,hora);
     const d=document.createElement('div');
     d.className='slot '+(lib>0?'available':'full');
@@ -924,7 +966,7 @@ function renderSlots() {
 function renderFijoDias() {
   const g=document.getElementById('fijo-dias'); g.innerHTML='';
   DIAS_SEMANA.forEach(dia=>{
-    const v=(HORARIOS[dia]||[]).filter(h=>cuposLibresFijo(dia,h)>0).length;
+    const v=horasFijoDia(dia).filter(h=>cuposLibresFijo(dia,h)>0).length;
     const d=document.createElement('div');
     d.className='slot '+(v>0?'available':'full');
     d.innerHTML=`<div class="hora" style="font-size:.85rem">${dia}</div><div class="cupos">${v>0?v+' horarios':'Sin vacantes'}</div>`;
@@ -934,7 +976,7 @@ function renderFijoDias() {
 }
 function renderFijoHoras() {
   const g=document.getElementById('fijo-horas'); g.innerHTML='';
-  (HORARIOS[selFijoDia]||[]).forEach(hora=>{
+  horasFijoDia(selFijoDia).forEach(hora=>{
     const lib=cuposLibresFijo(selFijoDia,hora);
     const d=document.createElement('div');
     d.className='slot '+(lib>0?'available':'full');
@@ -983,14 +1025,38 @@ async function confirmBooking(tipo) {
     renderSlots();
   } else {
     if(cuposLibresFijo(selFijoDia,selFijoHora)<=0){ loading(false); alert('Ya no hay cupos. Actualizá la página.'); renderFijoHoras(); return; }
+    const dia=selFijoDia, hora=selFijoHora;
+    // La vacante del FIJO se evalúa siempre por cupo fijo puro (ya chequeado arriba) — nunca se
+    // rechaza el alta por un puntual suelto. Lo que puede pasar es que la primera fecha concreta
+    // ya esté completa por sueltos: en ese caso se anota el fijo igual y se salta esa fecha sola.
+    const proximas=proximasFechasDeDia(dia,2);
+    const primeraFecha=proximas[0]||null, segundaFecha=proximas[1]||null;
+    const libresPrimera = primeraFecha ? cuposLibres(primeraFecha,hora) : 1;
+    const libresSegunda = segundaFecha ? cuposLibres(segundaFecha,hora) : 1;
+    const notaEnero10am = (esHora10LMVNueva(dia,hora) && new Date().getTime()<INICIO_10AM_LMV.getTime())
+      ? ' Ojo: el horario de las 10:00 los lunes, miércoles y viernes recién arranca en enero - antes no hay clase a esa hora.'
+      : '';
     const { error } = await sb.from('fijos').insert({
       user_id:curUser.id, nombre:curProfile.nombre, apellido:curProfile.apellido,
-      phone:curProfile.phone, dia:selFijoDia, hora:selFijoHora
+      phone:curProfile.phone, dia, hora
     });
     if(error){ loading(false); alert('Error: '+error.message); return; }
+
+    let msg = '✅ ¡Turno fijo confirmado! Te esperamos todos los '+dia+' a las '+hora+'hs.'+notaEnero10am;
+    if(primeraFecha && libresPrimera<=0) {
+      const destino = (segundaFecha && libresSegunda>0) ? segundaFecha : null;
+      const { error: e2 } = await sb.from('cancelaciones').insert({
+        user_id:curUser.id, nombre:curProfile.nombre, apellido:curProfile.apellido, phone:curProfile.phone,
+        fecha:primeraFecha, dia, hora, tipo:'fijo_puntual', multa:false
+      });
+      if(e2) console.error('No se pudo registrar el salto automático de la primera fecha', e2);
+      else msg += destino
+        ? ' Como el '+primeraFecha+' ya está completo, tu primera clase va a ser el '+destino+'.'
+        : ' Como el '+primeraFecha+' ya está completo, Belu te confirma en breve la fecha exacta de tu primera clase.';
+    }
     await fetchAll();
     loading(false);
-    alert('✅ ¡Turno fijo confirmado! Te esperamos todos los '+selFijoDia+' a las '+selFijoHora+'hs.');
+    alert(msg);
     selFijoDia=null; selFijoHora=null;
     document.getElementById('fijo-horas-card').style.display='none';
     document.getElementById('btn-ok-fijo').style.display='none';
@@ -1078,7 +1144,7 @@ function openFaltar(fijoId) {
   // Cargar días alternativos para recupero (solo con cupos)
   const diasDisp=getNext30Days().filter(d=>{
     const f2=formatDate(d), dia2=getNombreDia(d);
-    return (HORARIOS[dia2]||[]).some(h=>cuposLibres(f2,h)>0);
+    return horasSueltoDia(dia2,f2,d).some(h=>cuposLibres(f2,h)>0);
   });
   const hayDias=diasDisp.length>0;
   document.getElementById('faltar-recuperar-row').classList.toggle('hidden',!hayDias);
@@ -1109,9 +1175,9 @@ function toggleFaltarRecuperar() {
 }
 function loadFaltarReprogHoras() {
   const fecha=document.getElementById('faltar-reprog-dia').value; if(!fecha) return;
-  const dia=getNombreDia(parseDate(fecha));
+  const fechaObj=parseDate(fecha), dia=getNombreDia(fechaObj);
   const sel=document.getElementById('faltar-reprog-hora'); sel.innerHTML='';
-  (HORARIOS[dia]||[]).filter(h=>cuposLibres(fecha,h)>0).forEach(h=>{
+  horasSueltoDia(dia,fecha,fechaObj).filter(h=>cuposLibres(fecha,h)>0).forEach(h=>{
     const lib=cuposLibres(fecha,h);
     const opt=document.createElement('option');
     opt.value=h;
@@ -1210,7 +1276,7 @@ function openReschedule(id) {
   const sel=document.getElementById('rs-dia'); sel.innerHTML='';
   const diasDisp=getNext30Days().filter(d=>{
     const f=formatDate(d), dia=getNombreDia(d);
-    return (HORARIOS[dia]||[]).some(h=>cuposLibres(f,h)>0);
+    return horasSueltoDia(dia,f,d).some(h=>cuposLibres(f,h)>0);
   });
   const hayDias=diasDisp.length>0;
   document.getElementById('rs-form').classList.toggle('hidden',!hayDias);
@@ -1228,9 +1294,9 @@ function openReschedule(id) {
 }
 function loadRsHoras() {
   const fecha=document.getElementById('rs-dia').value;
-  const dia=getNombreDia(parseDate(fecha));
+  const fechaObj=parseDate(fecha), dia=getNombreDia(fechaObj);
   const sel=document.getElementById('rs-hora'); sel.innerHTML='';
-  (HORARIOS[dia]||[]).filter(h=>cuposLibres(fecha,h)>0).forEach(h=>{
+  horasSueltoDia(dia,fecha,fechaObj).filter(h=>cuposLibres(fecha,h)>0).forEach(h=>{
     const lib=cuposLibres(fecha,h);
     const opt=document.createElement('option');
     opt.value=h;
@@ -1593,7 +1659,7 @@ async function generarLinkCuota(i) {
 // ── ADMIN: turnos libres ──
 function renderAdminLibres() {
   const days = getNext7DaysAll();
-  const allHours = ['7:00','8:00','9:00','16:00','17:00','18:00','19:00'];
+  const allHours = ['7:00','8:00','9:00','10:00','16:00','17:00','18:00','19:00'];
 
   const cellStyle = (lib) => {
     if(lib === null) return 'color:var(--muted);text-align:center';
@@ -1604,10 +1670,10 @@ function renderAdminLibres() {
   // Tabla 1: próximos 7 días (puntuales libres, contando fijos)
   const tabla1 = days.map(d => {
     const fecha = formatDate(d), dia = getNombreDia(d);
-    const horas = HORARIOS[dia] || [];
+    const horas = horasSueltoDia(dia, fecha, d);
     if(esCerrado(d)) return `<tr>
       <td><strong>${DIAS_ABR[d.getDay()]} ${d.getDate()}/${d.getMonth()+1}</strong></td>
-      <td colspan="7" style="color:var(--muted);text-align:center;font-size:.8rem">🗓️ ${labelCerrado(d)}</td>
+      <td colspan="8" style="color:var(--muted);text-align:center;font-size:.8rem">🗓️ ${labelCerrado(d)}</td>
     </tr>`;
     return `<tr>
       <td><strong>${DIAS_ABR[d.getDay()]} ${d.getDate()}/${d.getMonth()+1}</strong></td>
@@ -1621,7 +1687,7 @@ function renderAdminLibres() {
 
   // Tabla 2: cupos fijos disponibles permanentes por día de semana
   const tabla2 = DIAS_SEMANA.map(dia => {
-    const horas = HORARIOS[dia] || [];
+    const horas = horasFijoDia(dia);
     return `<tr>
       <td><strong>${dia}</strong></td>
       ${allHours.map(h => {
@@ -1845,9 +1911,9 @@ function openAddSlotModal() {
 }
 function loadAsHoras() {
   const fecha=document.getElementById('as-dia').value; if(!fecha) return;
-  const dia=getNombreDia(parseDate(fecha));
+  const fechaObj=parseDate(fecha), dia=getNombreDia(fechaObj);
   const sel=document.getElementById('as-hora'); sel.innerHTML='';
-  (HORARIOS[dia]||[]).forEach(h=>{
+  horasSueltoDia(dia,fecha,fechaObj).forEach(h=>{
     const lib=cuposLibres(fecha,h);
     const opt=document.createElement('option');
     opt.value=h; opt.disabled=lib<=0;
