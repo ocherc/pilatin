@@ -634,7 +634,7 @@ function labelCerrado(d) {
 // STATE
 // ════════════════════════════════════════════════
 let curUser = null, curProfile = null;
-let allTurnos = [], allFijos = [], allCancels = [], allDiasCerrados = [], allCuotas = [];
+let allTurnos = [], allFijos = [], allCancels = [], allDiasCerrados = [], allCuotas = [], allHorariosCerrados = [];
 let cancelCountMap = new Map();
 let selDate = null, selHora = null, curTipo = 'puntual';
 let selFijoDia = null, selFijoHora = null;
@@ -727,7 +727,13 @@ function cuposOcupados(fecha, hora) {
 function cuposOcupadosFijo(dia, hora) {
   return allFijos.filter(f=>f.dia===dia && f.hora===hora).length;
 }
-function cuposLibres(fecha, hora)    { return Math.max(0, MAX_CUPOS - cuposOcupados(fecha, hora)); }
+// Belu cierra horarios puntuales (ej: "la semana que viene de 17 a 18hs") desde el admin,
+// sin tocar los fijos ya registrados — mismo criterio que dias_cerrados (ella cancela a mano
+// si hace falta). No afecta cuposOcupados (los conteos reales no mienten), solo cuposLibres.
+function horarioCerrado(fecha, hora) {
+  return allHorariosCerrados.some(h => h.fecha === fecha && h.hora === hora);
+}
+function cuposLibres(fecha, hora)    { return horarioCerrado(fecha, hora) ? 0 : Math.max(0, MAX_CUPOS - cuposOcupados(fecha, hora)); }
 function cuposLibresFijo(dia, hora)  { return Math.max(0, MAX_CUPOS - cuposOcupadosFijo(dia, hora)); }
 function hayMulta(fecha, hora) {
   if(fecha !== formatDate(new Date())) return false;
@@ -769,7 +775,7 @@ function esHora10LMVNueva(dia, hora) { return DIAS_LMV.includes(dia) && hora==='
 // SUPABASE DATA LAYER
 // ════════════════════════════════════════════════
 async function fetchAll() {
-  const [t, f, dc, counts, cancels, hor, cuotas] = await Promise.all([
+  const [t, f, dc, counts, cancels, hor, cuotas, hc] = await Promise.all([
     sb.from('turnos').select('*'),
     sb.from('fijos').select('*'),
     sb.from('dias_cerrados').select('*'),
@@ -777,12 +783,14 @@ async function fetchAll() {
     sb.from('cancelaciones').select('*'),
     sb.from('horarios').select('*'),
     sb.from('cuotas').select('*'),
+    sb.from('horarios_cerrados').select('*'),
   ]);
   allTurnos       = t.data     || [];
   allFijos        = f.data     || [];
   allDiasCerrados = dc.data    || [];
   allCancels      = cancels.data || [];
   allCuotas       = cuotas.data  || [];
+  allHorariosCerrados = hc.data  || [];
   cancelCountMap  = new Map((counts.data || []).map(r => [`${r.fecha}|${r.hora}`, Number(r.cnt)]));
   // Horarios dinámicos: si la tabla tiene datos los usa, sino fallback al default
   const rows = hor.data || [];
@@ -1965,7 +1973,94 @@ function renderAdminCerrados() {
              <td><button class="btn btn-danger btn-sm" onclick="adminDelCerrado('${dc.id}')">Eliminar</button></td>
            </tr>`).join('')}</table></div>`
         : '<div class="empty-state"><div class="icon">✅</div><p>No hay días cerrados personalizados.</p></div>'}
+    </div>
+    ${renderAdminHorariosCerradosCard()}`;
+}
+// ── ADMIN: horarios puntuales cerrados (cerrar solo ciertas horas, no el día entero) ──
+function renderAdminHorariosCerradosCard() {
+  const allHoras = new Set();
+  DIAS_SEMANA.forEach(d => (HORARIOS[d]||[]).forEach(h => allHoras.add(h)));
+  const horas = [...allHoras].sort((a,b)=>parseInt(a)-parseInt(b));
+  const checks = horas.map(h=>`<label style="display:flex;align-items:center;gap:5px;font-weight:400;text-transform:none;letter-spacing:0;font-size:13px">
+    <input type="checkbox" class="hc-hora-chk" value="${h}"> ${h}</label>`).join('');
+  const activos = allHorariosCerrados.slice().sort((a,b)=>fechaKey(a.fecha)>fechaKey(b.fecha)?1:-1 || (a.hora>b.hora?1:-1));
+  const rows = activos.map(h=>`<tr>
+    <td><strong>${escHtml(h.fecha.slice(0,5))}</strong></td>
+    <td>${getNombreDia(parseDate(h.fecha))}</td>
+    <td>${escHtml(h.hora)}</td>
+    <td>${escHtml(h.motivo||'—')}</td>
+    <td><button class="btn btn-danger btn-sm" onclick="adminDelHorarioCerrado('${h.id}')">Eliminar</button></td>
+  </tr>`).join('');
+  return `
+    <div class="card">
+      <div class="card-title">Cerrar horarios puntuales <span style="font-size:11px;font-weight:400;color:var(--muted)">(bloquea solo esas horas en ese rango, sin cerrar el día entero)</span></div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
+        <div class="fg" style="margin:0;flex:1;min-width:140px">
+          <label>Desde</label>
+          <input type="date" id="hc-desde" style="${inputStyle}">
+        </div>
+        <div class="fg" style="margin:0;flex:1;min-width:140px">
+          <label style="text-transform:none;letter-spacing:0">Hasta <span style="font-weight:400;color:var(--muted)">(opcional)</span></label>
+          <input type="date" id="hc-hasta" style="${inputStyle}">
+        </div>
+        <div class="fg" style="margin:0;flex:2;min-width:180px">
+          <label>Motivo <span style="font-weight:400;color:var(--muted)">(opcional)</span></label>
+          <input type="text" id="hc-motivo" placeholder="Viaje, evento, etc." style="${inputStyle}">
+        </div>
+      </div>
+      <div class="fg" style="margin-top:10px">
+        <label>Horas a cerrar</label>
+        <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:4px">${checks}</div>
+      </div>
+      <button class="btn btn-primary btn-sm" style="margin-top:10px" onclick="adminAddHorarioCerrado()">+ Cerrar horas en ese rango</button>
+      <div style="font-size:11px;color:var(--muted);margin-top:8px">No afecta a alumnas fijas que ya tengan clase en ese horario — si hace falta avisarles o cancelarlas, se hace a mano como con un día cerrado.</div>
+      <div class="alert alert-e" id="hc-err" style="margin-top:10px"></div>
+    </div>
+    <div class="card">
+      <div class="card-title">Horarios puntuales cerrados activos (${activos.length})</div>
+      ${rows
+        ? `<div class="tw"><table><tr><th>Fecha</th><th>Día</th><th>Hora</th><th>Motivo</th><th></th></tr>${rows}</table></div>`
+        : '<div class="empty-state"><div class="icon">✅</div><p>No hay horarios puntuales cerrados.</p></div>'}
     </div>`;
+}
+async function adminAddHorarioCerrado() {
+  hideAlert('hc-err');
+  const desdeVal = document.getElementById('hc-desde').value;
+  const hastaVal = document.getElementById('hc-hasta').value;
+  const motivo   = document.getElementById('hc-motivo').value.trim();
+  const horasSel = [...document.querySelectorAll('.hc-hora-chk:checked')].map(c=>c.value);
+  if(!desdeVal) { showAlert('hc-err','Elegí al menos la fecha de inicio.'); return; }
+  if(!horasSel.length) { showAlert('hc-err','Marcá al menos un horario para cerrar.'); return; }
+  const toDate = s => { const [y,m,d]=s.split('-'); return new Date(+y,+m-1,+d); };
+  const desde = toDate(desdeVal);
+  const hasta = hastaVal ? toDate(hastaVal) : new Date(desde);
+  if(hasta < desde) { showAlert('hc-err','La fecha "Hasta" debe ser igual o posterior a "Desde".'); return; }
+  const records = [];
+  const cur = new Date(desde);
+  while(cur <= hasta) {
+    const fecha = formatDate(cur);
+    const dia = getNombreDia(cur);
+    const horasDelDia = horasSueltoDia(dia, fecha, new Date(cur));
+    horasSel.forEach(h => {
+      if(horasDelDia.includes(h) && !allHorariosCerrados.some(x=>x.fecha===fecha && x.hora===h))
+        records.push({ fecha, hora: h, motivo });
+    });
+    cur.setDate(cur.getDate()+1);
+  }
+  if(!records.length) { showAlert('hc-err','No hay horarios nuevos para cerrar en ese rango (esas horas no existen esos días o ya están cerradas).'); return; }
+  loading(true);
+  const { error } = await sb.from('horarios_cerrados').insert(records);
+  if(error) { loading(false); showAlert('hc-err','Error: '+error.message); return; }
+  await fetchAll(); loading(false);
+  document.getElementById('hc-desde').value=''; document.getElementById('hc-hasta').value=''; document.getElementById('hc-motivo').value='';
+  renderAdminCerrados();
+}
+async function adminDelHorarioCerrado(id) {
+  if(!confirm('¿Reabrir este horario?')) return;
+  loading(true);
+  await sb.from('horarios_cerrados').delete().eq('id',id);
+  await fetchAll(); loading(false);
+  renderAdminCerrados();
 }
 async function adminAddCerrado() {
   hideAlert('dc-err');
