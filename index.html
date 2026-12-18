@@ -32,9 +32,9 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 .ig-label{font-size:11px;color:rgba(255,255,255,0.6);margin-bottom:5px;display:flex;align-items:center;gap:5px}
 .ig-handle{font-size:1.2rem;font-weight:700;color:#fff;letter-spacing:-0.3px}
 .auth-footer{position:absolute;bottom:36px;left:60px}
+.auth-footer-row{display:flex;align-items:center;gap:10px}
 .auth-footer-sg{color:rgba(255,255,255,0.5);font-size:12px;text-decoration:none;display:flex;align-items:center;gap:5px}
 .auth-footer-sg:hover{color:rgba(255,255,255,0.85)}
-.auth-footer-row{display:flex;align-items:center;gap:10px}
 .form-title{font-size:1.45rem;font-weight:800;margin-bottom:5px}
 .form-sub{font-size:13px;color:var(--muted);margin-bottom:26px}
 .fg{margin-bottom:13px}
@@ -275,6 +275,7 @@ tr:hover td{background:#fafafa}
   <nav class="app-nav" id="app-nav">
     <div class="nav-tab active" data-tab="tab-reservar" onclick="switchTab('tab-reservar')">Reservar</div>
     <div class="nav-tab" data-tab="tab-mis-turnos" onclick="switchTab('tab-mis-turnos')">Mis turnos</div>
+    <div class="nav-tab" data-tab="tab-cuota" onclick="switchTab('tab-cuota')">Mi cuota</div>
   </nav>
   <div class="app-content">
 
@@ -335,6 +336,14 @@ tr:hover td{background:#fafafa}
       </div>
     </div>
 
+    <!-- ─ MI CUOTA ─ -->
+    <div id="tab-cuota" class="hidden">
+      <div class="section-title">Mi cuota</div>
+      <div class="card" id="cuota-card"></div>
+      <div class="alert alert-e" id="cuota-err"></div>
+      <div id="cuota-pay-area"></div>
+    </div>
+
     <!-- ─ ADMIN ─ -->
     <div id="tab-admin" class="hidden">
       <div class="section-title">Panel de Belu</div>
@@ -345,6 +354,7 @@ tr:hover td{background:#fafafa}
         <button class="btn btn-outline btn-sm" id="abtn-fijos"        onclick="showAdminSec('fijos')">📌 Fijos</button>
         <button class="btn btn-outline btn-sm" id="abtn-puntuales"    onclick="showAdminSec('puntuales')">📋 Puntuales</button>
         <button class="btn btn-outline btn-sm" id="abtn-cancelaciones" onclick="showAdminSec('cancelaciones')">❌ Cancelaciones</button>
+        <button class="btn btn-outline btn-sm" id="abtn-cuotas"        onclick="showAdminSec('cuotas')">💳 Cuotas</button>
         <button class="btn btn-outline btn-sm" id="abtn-libres"        onclick="showAdminSec('libres')">🟢 Turnos libres</button>
         <button class="btn btn-outline btn-sm" id="abtn-cerrados"     onclick="showAdminSec('cerrados')">🔒 Días cerrados</button>
         <button class="btn btn-outline btn-sm" id="abtn-horarios"    onclick="showAdminSec('horarios')">🕐 Horarios</button>
@@ -357,6 +367,7 @@ tr:hover td{background:#fafafa}
       <div id="admin-fijos"         class="hidden"></div>
       <div id="admin-puntuales"     class="hidden"></div>
       <div id="admin-cancelaciones" class="hidden"></div>
+      <div id="admin-cuotas"        class="hidden"></div>
       <div id="admin-libres"        class="hidden"></div>
       <div id="admin-cerrados"      class="hidden"></div>
       <div id="admin-horarios"     class="hidden"></div>
@@ -551,6 +562,11 @@ const DIAS_SEMANA = ['Lunes','Martes','Miércoles','Jueves','Viernes'];
 const DIA_JS = { 'Lunes':1,'Martes':2,'Miércoles':3,'Jueves':4,'Viernes':5 };
 const MAX_CUPOS = 6;
 const ADMIN_EMAIL = 'belu@pilatin.com';
+// ⚠️ Completar con la Public Key de Mercado Pago de Pilatin (panel de MP → Tus integraciones → Credenciales)
+const MP_PUBLIC_KEY = '';
+// 1x/semana, 2x/semana, 3x/semana. Más de 3 se deriva a Belu (sin botón de pago).
+const TARIFAS_CUOTA = { 1:41800, 2:68200, 3:88000 };
+const MESES_L = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
 const FERIADOS = {
   '25-05-2026':'Revolución de Mayo',
   '15-06-2026':'Güemes',
@@ -582,7 +598,7 @@ function labelCerrado(d) {
 // STATE
 // ════════════════════════════════════════════════
 let curUser = null, curProfile = null;
-let allTurnos = [], allFijos = [], allCancels = [], allDiasCerrados = [];
+let allTurnos = [], allFijos = [], allCancels = [], allDiasCerrados = [], allCuotas = [];
 let cancelCountMap = new Map();
 let selDate = null, selHora = null, curTipo = 'puntual';
 let selFijoDia = null, selFijoHora = null;
@@ -673,18 +689,20 @@ function hayMulta(fecha, hora) {
 // SUPABASE DATA LAYER
 // ════════════════════════════════════════════════
 async function fetchAll() {
-  const [t, f, dc, counts, cancels, hor] = await Promise.all([
+  const [t, f, dc, counts, cancels, hor, cuotas] = await Promise.all([
     sb.from('turnos').select('*'),
     sb.from('fijos').select('*'),
     sb.from('dias_cerrados').select('*'),
     sb.rpc('get_fijo_cancel_counts'),
     sb.from('cancelaciones').select('*'),
     sb.from('horarios').select('*'),
+    sb.from('cuotas').select('*'),
   ]);
   allTurnos       = t.data     || [];
   allFijos        = f.data     || [];
   allDiasCerrados = dc.data    || [];
   allCancels      = cancels.data || [];
+  allCuotas       = cuotas.data  || [];
   cancelCountMap  = new Map((counts.data || []).map(r => [`${r.fecha}|${r.hora}`, Number(r.cnt)]));
   // Horarios dinámicos: si la tabla tiene datos los usa, sino fallback al default
   const rows = hor.data || [];
@@ -847,7 +865,7 @@ function initApp() {
 }
 
 function switchTab(tabId) {
-  ['tab-reservar','tab-mis-turnos','tab-admin'].forEach(t =>
+  ['tab-reservar','tab-mis-turnos','tab-cuota','tab-admin'].forEach(t =>
     document.getElementById(t).classList.toggle('hidden', t!==tabId)
   );
   document.querySelectorAll('.nav-tab').forEach(t =>
@@ -855,6 +873,7 @@ function switchTab(tabId) {
   );
   if(tabId==='tab-reservar') { renderDayPicker(); renderFijoDias(); }
   if(tabId==='tab-mis-turnos') renderMisTurnos();
+  if(tabId==='tab-cuota') renderMiCuota();
   if(tabId==='tab-admin') renderAdmin();
 }
 
@@ -1237,29 +1256,137 @@ async function confirmReschedule() {
 }
 
 // ════════════════════════════════════════════════
+// MI CUOTA (Mercado Pago)
+// ════════════════════════════════════════════════
+function periodoActualCliente() {
+  const d = new Date();
+  const periodo = d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');
+  return { periodo, etiqueta: MESES_L[d.getMonth()]+' '+d.getFullYear() };
+}
+
+function renderMiCuota() {
+  hideAlert('cuota-err');
+  document.getElementById('cuota-pay-area').innerHTML = '';
+  const card = document.getElementById('cuota-card');
+  const myPhone = curProfile?.phone||'';
+  const misFijos = allFijos.filter(f=>f.user_id===curUser.id||(f.user_id==null&&phoneMatch(f.phone,myPhone)));
+  const cantidad = misFijos.length;
+  const { periodo, etiqueta } = periodoActualCliente();
+  const cuotaExistente = allCuotas.find(c=>c.user_id===curUser.id && c.periodo===periodo);
+
+  if(cantidad===0) {
+    card.innerHTML = '<div class="empty-state"><div class="icon">💳</div><p>No tenés turnos fijos activos, no corresponde cuota mensual.</p></div>';
+    return;
+  }
+  if(cantidad>3) {
+    card.innerHTML = '<div class="empty-state"><div class="icon">💳</div><p>Tenés '+cantidad+' clases fijas por semana. Para ese caso coordiná el pago directo con Belu.</p></div>';
+    return;
+  }
+  if(cuotaExistente?.estado==='pagado') {
+    card.innerHTML = '<div class="empty-state"><div class="icon">✅</div><p>Cuota de <strong>'+etiqueta+'</strong> pagada. ¡Gracias!</p></div>';
+    return;
+  }
+  const monto = TARIFAS_CUOTA[cantidad];
+  card.innerHTML = `
+    <div class="card-title">Cuota · ${etiqueta}</div>
+    <p style="font-size:14px;color:var(--muted);margin-bottom:10px">Por ${cantidad} clase${cantidad!==1?'s':''} fija${cantidad!==1?'s':''} por semana.</p>
+    <div style="font-size:1.8rem;font-weight:800;color:var(--primary);margin-bottom:14px">$${monto.toLocaleString('es-AR')}</div>
+    <button class="btn btn-accent btn-w" id="btn-pagar-cuota" onclick="iniciarPagoCuota()">Pagar cuota →</button>
+  `;
+}
+
+async function iniciarPagoCuota() {
+  hideAlert('cuota-err');
+  const btn = document.getElementById('btn-pagar-cuota');
+  if(btn) btn.disabled = true;
+  loading(true);
+  const { data, error } = await sb.functions.invoke('crear-preferencia-cuota', { body:{} });
+  loading(false);
+  if(data?.ya_pagado) { renderMiCuota(); return; }
+  if(error || !data?.preference_id) {
+    const motivo = data?.error;
+    const msg = motivo==='pasarela_sin_configurar' ? 'El pago online todavía no está habilitado. Escribile a Belu.'
+      : motivo==='derivar_a_belu' ? 'Coordiná el pago directo con Belu.'
+      : motivo==='sin_fijos' ? 'No tenés turnos fijos activos.'
+      : 'No se pudo iniciar el pago. Probá de nuevo.';
+    showAlert('cuota-err', msg);
+    if(btn) btn.disabled = false;
+    return;
+  }
+  document.getElementById('cuota-pay-area').innerHTML = '<div class="card"><div id="boton-mercadopago-cuota"></div></div>';
+  montarBotonMercadoPago(data.preference_id, data.init_point, 'boton-mercadopago-cuota');
+}
+
+// ── Botón oficial de Mercado Pago (Wallet Brick), version vanilla JS ──
+let mpSdkPromise = null;
+function cargarSdkMercadoPago() {
+  if(window.MercadoPago) return Promise.resolve();
+  if(mpSdkPromise) return mpSdkPromise;
+  mpSdkPromise = new Promise((ok,falla)=>{
+    const s=document.createElement('script');
+    s.src='https://sdk.mercadopago.com/js/v2'; s.async=true;
+    s.onload=()=>ok(); s.onerror=()=>falla(new Error('sdk'));
+    document.head.appendChild(s);
+  });
+  return mpSdkPromise;
+}
+async function montarBotonMercadoPago(preferenceId, urlRespaldo, contenedorId) {
+  const cont = document.getElementById(contenedorId);
+  cont.innerHTML = '<p style="color:var(--muted);font-size:13px;text-align:center;padding:10px 0">Preparando el pago…</p>';
+  try {
+    if(!MP_PUBLIC_KEY) throw new Error('sin-public-key');
+    await cargarSdkMercadoPago();
+    if(!window.MercadoPago) throw new Error('sin-sdk');
+    const mp = new window.MercadoPago(MP_PUBLIC_KEY, { locale:'es-AR' });
+    cont.innerHTML = '';
+    await mp.bricks().create('wallet', contenedorId, { initialization:{ preferenceId } });
+  } catch(e) {
+    cont.innerHTML = urlRespaldo
+      ? `<a class="btn btn-accent btn-w" href="${urlRespaldo}" target="_blank" rel="noopener">Pagar con Mercado Pago →</a>`
+      : '<p style="color:var(--danger);font-size:13px">No pudimos abrir el pago. Escribile a Belu.</p>';
+  }
+}
+
+function manejarRetornoDePago() {
+  const params = new URLSearchParams(location.search);
+  const pago = params.get('pago');
+  if(!pago) return;
+  const msgs = {
+    aprobado:  '✅ ¡Pago acreditado! Puede tardar unos segundos en reflejarse acá.',
+    pendiente: '⏳ Tu pago quedó pendiente de confirmación.',
+    rechazado: '❌ El pago no se pudo procesar. Probá de nuevo o escribile a Belu.',
+  };
+  if(msgs[pago]) setTimeout(()=>alert(msgs[pago]), 300);
+  history.replaceState({}, '', location.pathname);
+}
+
+// ════════════════════════════════════════════════
 // ADMIN
 // ════════════════════════════════════════════════
 function renderAdmin() {
   const hoy=formatDate(new Date()), diahoy=getNombreDia(new Date());
   const hoyT=allTurnos.filter(t=>t.fecha===hoy).length;
   const hoyF=allFijos.filter(f=>f.dia===diahoy).length;
+  const periodoHoy = periodoActualCliente().periodo;
+  const cuotasMes = allCuotas.filter(c=>c.periodo===periodoHoy);
   document.getElementById('admin-stats').innerHTML=[
     {n:hoyT+hoyF, l:'Alumnos hoy'},
     {n:allFijos.length, l:'Turnos fijos'},
     {n:allTurnos.length, l:'Turnos puntuales'},
     {n:allCancels.filter(c=>c.multa).length, l:'Multas registradas'},
     {n:allCancels.length, l:'Cancelaciones'},
+    {n:cuotasMes.filter(c=>c.estado==='pagado').length+'/'+cuotasMes.length, l:'Cuotas pagadas (mes)'},
   ].map(s=>`<div class="stat-card"><div class="num">${s.n}</div><div class="label">${s.l}</div></div>`).join('');
   showAdminSec('agenda');
 }
 
 function showAdminSec(sec) {
-  ['agenda','alumnos','fijos','puntuales','cancelaciones','libres','cerrados','horarios'].forEach(s=>{
+  ['agenda','alumnos','fijos','puntuales','cancelaciones','cuotas','libres','cerrados','horarios'].forEach(s=>{
     document.getElementById('admin-'+s).classList.toggle('hidden',s!==sec);
     const btn=document.getElementById('abtn-'+s);
     if(btn){ btn.classList.toggle('btn-primary',s===sec); btn.classList.toggle('btn-outline',s!==sec); }
   });
-  ({agenda:renderAdminAgenda,alumnos:renderAdminAlumnos,fijos:renderAdminFijos,puntuales:renderAdminPuntuales,cancelaciones:renderAdminCancelaciones,libres:renderAdminLibres,cerrados:renderAdminCerrados,horarios:renderAdminHorarios})[sec]?.();
+  ({agenda:renderAdminAgenda,alumnos:renderAdminAlumnos,fijos:renderAdminFijos,puntuales:renderAdminPuntuales,cancelaciones:renderAdminCancelaciones,cuotas:renderAdminCuotas,libres:renderAdminLibres,cerrados:renderAdminCerrados,horarios:renderAdminHorarios})[sec]?.();
 }
 
 function renderAdminAgenda() {
@@ -1384,6 +1511,27 @@ function renderAdminCancelaciones() {
           </tr>`).join('')
         :'<tr><td colspan="5" style="color:var(--muted);text-align:center;padding:28px">Sin cancelaciones.</td></tr>'}
       </table></div>
+    </div>`;
+}
+
+function renderAdminCuotas() {
+  const sorted=[...allCuotas].sort((a,b)=> b.periodo.localeCompare(a.periodo) || a.nombre.localeCompare(b.nombre));
+  document.getElementById('admin-cuotas').innerHTML=`
+    <div class="card">
+      <div class="card-title">Cuotas mensuales (${sorted.length})</div>
+      <div class="tw"><table>
+        <tr><th>Alumna</th><th>Período</th><th>Fijos</th><th>Monto</th><th>Estado</th></tr>
+        ${sorted.length?sorted.map(c=>`
+          <tr>
+            <td><strong>${escHtml(c.nombre)} ${escHtml(c.apellido)}</strong></td>
+            <td>${escHtml(c.periodo)}</td>
+            <td>${c.cantidad_fijos}</td>
+            <td>$${Number(c.monto).toLocaleString('es-AR')}</td>
+            <td>${c.estado==='pagado'?'<span class="badge b-green">Pagado</span>':'<span class="badge b-orange">Pendiente</span>'}</td>
+          </tr>`).join('')
+        :'<tr><td colspan="5" style="color:var(--muted);text-align:center;padding:28px">Sin cuotas registradas todavía.</td></tr>'}
+      </table></div>
+      <p style="font-size:12px;color:var(--muted);margin-top:10px">Solo aparecen acá las alumnas con 1 a 3 turnos fijos que ya intentaron pagar. Más de 3 fijos se coordina directo con la alumna.</p>
     </div>`;
 }
 
@@ -1786,6 +1934,7 @@ async function importarTurnos() {
 // INIT
 // ════════════════════════════════════════════════
 (async function init() {
+  manejarRetornoDePago();
   loading(true);
   try {
     const { data: { session } } = await sb.auth.getSession();
