@@ -567,6 +567,8 @@ const MAX_CUPOS = 6;
 const ADMIN_EMAIL = 'belu@pilatin.com';
 // ⚠️ Completar con la Public Key de Mercado Pago de Pilatin (panel de MP → Tus integraciones → Credenciales)
 const MP_PUBLIC_KEY = '';
+// ⚠️ Completar con el CBU/alias real de Belu para cobrar cuotas por transferencia
+const CBU_TRANSFERENCIA = 'xxxxxxxxxxxxx';
 // 1x/semana, 2x/semana, 3x/semana. Más de 3 se deriva a Belu (sin botón de pago).
 const TARIFAS_CUOTA = { 1:41800, 2:68200, 3:88000 };
 const MESES_L = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
@@ -1352,13 +1354,62 @@ function renderMiCuota() {
     card.innerHTML = '<div class="empty-state"><div class="icon">✅</div><p>Cuota de <strong>'+etiqueta+'</strong> pagada. ¡Gracias!</p></div>';
     return;
   }
+  if(cuotaExistente?.estado==='pendiente_revision') {
+    card.innerHTML = '<div class="empty-state"><div class="icon">⏳</div><p>Subiste el comprobante de <strong>'+etiqueta+'</strong>, Belu lo está revisando. Te avisamos cuando se confirme.</p></div>';
+    return;
+  }
   const monto = TARIFAS_CUOTA[cantidad];
   card.innerHTML = `
     <div class="card-title">Cuota · ${etiqueta}</div>
     <p style="font-size:14px;color:var(--muted);margin-bottom:10px">Por ${cantidad} clase${cantidad!==1?'s':''} fija${cantidad!==1?'s':''} por semana.</p>
     <div style="font-size:1.8rem;font-weight:800;color:var(--primary);margin-bottom:14px">$${monto.toLocaleString('es-AR')}</div>
-    <button class="btn btn-accent btn-w" id="btn-pagar-cuota" onclick="iniciarPagoCuota()">Pagar cuota →</button>
+    <div style="display:flex;gap:10px;flex-wrap:wrap">
+      <button class="btn btn-accent" id="btn-pagar-cuota" onclick="iniciarPagoCuota()">💳 Pagar con Mercado Pago</button>
+      <button class="btn btn-outline" onclick="mostrarTransferencia()">🏦 Pagar por transferencia</button>
+    </div>
   `;
+}
+
+function mostrarTransferencia() {
+  hideAlert('cuota-err');
+  document.getElementById('cuota-pay-area').innerHTML = `
+    <div class="card">
+      <div class="card-title">Pagar por transferencia</div>
+      <p style="font-size:14px;color:var(--muted);margin-bottom:6px">Transferí a este CBU/alias y después subí la foto o el PDF del comprobante:</p>
+      <div style="background:#f4f4f5;border-radius:8px;padding:10px 14px;font-weight:700;font-size:15px;margin-bottom:14px;user-select:all">${escHtml(CBU_TRANSFERENCIA)}</div>
+      <input type="file" id="comprobante-file" accept="image/*,application/pdf" style="margin-bottom:12px;display:block">
+      <button class="btn btn-accent btn-w" id="btn-subir-comprobante" onclick="subirComprobante()">Ya transferí, subir comprobante</button>
+    </div>`;
+}
+
+async function subirComprobante() {
+  hideAlert('cuota-err');
+  const input = document.getElementById('comprobante-file');
+  const file = input?.files?.[0];
+  if(!file) { showAlert('cuota-err','Elegí la foto o PDF del comprobante primero.'); return; }
+  const btn = document.getElementById('btn-subir-comprobante');
+  if(btn) btn.disabled = true;
+  loading(true);
+  const { periodo } = periodoActualCliente();
+  const ext = (file.name.split('.').pop()||'jpg').toLowerCase();
+  const path = `${curUser.id}/${periodo}-${Date.now()}.${ext}`;
+  const { error: errSubida } = await sb.storage.from('comprobantes').upload(path, file, { upsert:true });
+  if(errSubida) { loading(false); showAlert('cuota-err','No se pudo subir el archivo: '+errSubida.message); if(btn) btn.disabled=false; return; }
+  const { data, error } = await sb.functions.invoke('marcar-comprobante-cuota', { body:{ storage_path: path } });
+  loading(false);
+  if(data?.ya_pagado) { await fetchAll(); renderMiCuota(); return; }
+  if(error || !data?.ok) {
+    const motivo = await motivoDeErrorFuncion(data, error);
+    const msg = motivo==='sin_fijos' ? 'No tenés turnos fijos activos.'
+      : motivo==='derivar_a_belu' ? 'Coordiná el pago directo con Belu.'
+      : 'No se pudo registrar el comprobante. Probá de nuevo.';
+    showAlert('cuota-err', msg);
+    if(btn) btn.disabled = false;
+    return;
+  }
+  await fetchAll();
+  renderMiCuota();
+  alert('✅ Comprobante recibido. Belu lo va a revisar y confirmar el pago.');
 }
 
 // sb.functions.invoke() deja `data` en null cuando la función responde con un status != 2xx
@@ -1602,7 +1653,11 @@ function calcularCuotasDelPeriodo(periodo) {
   return [...grupos.values()].map(g => {
     const cuota = allCuotas.find(c => c.periodo===periodo && (g.user_id ? c.user_id===g.user_id : phoneMatch(c.phone, g.phone)));
     const excede = g.cantidad > 3;
-    return { ...g, monto: excede ? null : TARIFAS_CUOTA[g.cantidad], excede, pagado: cuota?.estado==='pagado' };
+    return {
+      ...g, monto: excede ? null : TARIFAS_CUOTA[g.cantidad], excede,
+      pagado: cuota?.estado==='pagado', estado: cuota?.estado||null,
+      cuotaId: cuota?.id||null, comprobante_url: cuota?.comprobante_url||null,
+    };
   });
 }
 
@@ -1622,13 +1677,59 @@ function renderAdminCuotas() {
             <td><strong>${escHtml(f.nombre)} ${escHtml(f.apellido)}</strong></td>
             <td>${f.cantidad}</td>
             <td>${f.excede?'<span style="color:var(--muted);font-size:12px">Coordinar con Belu</span>':'$'+f.monto.toLocaleString('es-AR')}</td>
-            <td>${f.excede?'—':(f.pagado?'<span class="badge b-green">Pagado</span>':'<span class="badge b-orange">Pendiente</span>')}</td>
-            <td>${(!f.excede&&!f.pagado&&f.phone)?`<button class="btn btn-outline btn-sm" onclick="generarLinkCuota(${i})">📲 Enviar link</button>`:''}</td>
+            <td>${estadoCuotaHtml(f)}</td>
+            <td>${accionesCuotaHtml(f,i)}</td>
           </tr>`).join('')
         :'<tr><td colspan="5" style="color:var(--muted);text-align:center;padding:28px">Sin alumnas fijas todavía.</td></tr>'}
       </table></div>
       <p style="font-size:12px;color:var(--muted);margin-top:10px">Más de 3 fijos no se cobra acá: se coordina directo con la alumna.</p>
     </div>`;
+}
+function estadoCuotaHtml(f) {
+  if(f.excede) return '—';
+  if(f.pagado) return '<span class="badge b-green">Pagado</span>';
+  if(f.estado==='pendiente_revision') return '<span class="badge b-orange">Comprobante a revisar</span>';
+  return '<span class="badge b-orange">Pendiente</span>';
+}
+function accionesCuotaHtml(f,i) {
+  if(f.excede || f.pagado) return '';
+  if(f.estado==='pendiente_revision') {
+    return `<div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button class="btn btn-outline btn-sm" onclick="verComprobante(${i})">👁 Ver</button>
+      <button class="btn btn-accent btn-sm" onclick="confirmarPagoCuota(${i})">✅ Confirmar</button>
+      <button class="btn btn-danger btn-sm" onclick="rechazarComprobante(${i})">❌ Rechazar</button>
+    </div>`;
+  }
+  return f.phone?`<button class="btn btn-outline btn-sm" onclick="generarLinkCuota(${i})">📲 Enviar link</button>`:'';
+}
+
+// Belu ve/confirma/rechaza el comprobante de transferencia que subió la alumna.
+async function verComprobante(i) {
+  const f = cuotasFilasActuales[i];
+  if(!f?.comprobante_url) return;
+  const { data, error } = await sb.storage.from('comprobantes').createSignedUrl(f.comprobante_url, 60);
+  if(error || !data?.signedUrl) { alert('No se pudo abrir el comprobante.'); return; }
+  window.open(data.signedUrl, '_blank');
+}
+async function confirmarPagoCuota(i) {
+  const f = cuotasFilasActuales[i];
+  if(!f?.cuotaId) return;
+  if(!confirm('¿Confirmar el pago de '+f.nombre+' '+f.apellido+'?')) return;
+  loading(true);
+  const { error } = await sb.from('cuotas').update({ estado:'pagado', revisado_por:curUser.id, revisado_en:new Date().toISOString() }).eq('id', f.cuotaId);
+  await fetchAll(); loading(false);
+  if(error) { alert('Error: '+error.message); return; }
+  renderAdminCuotas(); renderAdmin();
+}
+async function rechazarComprobante(i) {
+  const f = cuotasFilasActuales[i];
+  if(!f?.cuotaId) return;
+  if(!confirm('¿Rechazar este comprobante? La alumna vuelve a quedar pendiente de pago.')) return;
+  loading(true);
+  const { error } = await sb.from('cuotas').update({ estado:'pendiente_pago', revisado_por:curUser.id, revisado_en:new Date().toISOString() }).eq('id', f.cuotaId);
+  await fetchAll(); loading(false);
+  if(error) { alert('Error: '+error.message); return; }
+  renderAdminCuotas(); renderAdmin();
 }
 
 // Belu genera el link de pago de una alumna (tenga o no cuenta web) y lo manda por WhatsApp.
